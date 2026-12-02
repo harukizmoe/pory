@@ -1,17 +1,4 @@
-//! pory —— 终端里的语言转换器。
-//!
-//! 用法示例：
-//! ```text
-//! pory "hello world"              # 翻成默认目标语言
-//! pory "hello" -t ja              # 翻成日语
-//! pory "こんにちは" -t zh -f ja    # 明确指定源和目标
-//! cat README.md | pory -t en      # 管道输入
-//! echo "test" | pory -b traditional   # 这一次只用免 Key 机翻
-//! pory --init                     # 生成配置文件
-//! pory "已经是中文的内容"           # auto：检测出就是第一语言 → 改译第二语言
-//! ```
 
-// 每个源文件对应一个模块，声明在这里
 mod backend;
 mod cache;
 mod config;
@@ -42,16 +29,6 @@ enum Command {
     Dict { term: String },
 }
 
-/// 命令行参数定义。
-///
-/// clap 的 derive 宏会读这些注解自动生成解析器、--help 和错误提示。
-/// `#[arg(...)]` 里的 short/long 决定短选项和长选项的名字。
-///
-/// ⚠️ 下面每个字段的 doc comment **不是给读代码的人看的注释** ——
-/// 它就是**给用户看的 --help 文本**，所以一律写**英文**。
-/// （2026-09-20 决定：CLI 的对外描述只保留一种语言，即英文；不做中英双语。）
-/// 这是全项目唯一允许出现英文的位置，别"顺手"把它们改回中文 ——
-/// 改它们等于改用户界面。真正的内部注释仍然全部中文。
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "pory",
@@ -145,20 +122,10 @@ struct Cli {
     uninstall: bool,
 }
 
-// 用**单线程**异步运行时，而不是默认的多线程。
-//
-// 两个理由：
-// 1. pory 的请求是串行的（见 translator.rs 的说明），多线程没有收益
-// 2. 更要紧的是**输出顺序**：多线程下 async 函数可能在 worker 线程
-//    执行，与主线程的 println!/eprintln! 并发写同一个终端，
-//    导致输出交错（实测出现过 `⚠ a⚠ ai 失败...` 这种撕裂）。
-//    单线程运行时可彻底避免这个问题，且省掉线程调度开销、启动更快。
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    // 解析命令行。参数不合法时 clap 会自己打印提示并退出。
     let cli = Cli::parse();
 
-    // 处理 --init：生成配置模板后直接结束
     if cli.init {
         match Config::save() {
             Ok(path) => {
@@ -173,12 +140,9 @@ async fn main() {
         return;
     }
 
-    // 处理 --init-shell：默认**直接安装**到该 shell 的标准补全位置（这是用户主动运行的
-    // 安装命令，没有理由让他自己去拼路径 + 重定向）；--print 则只输出脚本。
     if let Some(name) = cli.init_shell.as_deref() {
         match shell::run(name, cli.print) {
             Ok(out) => {
-                // 脚本自带结尾换行（走 print!），安装提示没有（走 println!）
                 if out.ends_with('\n') {
                     print!("{out}");
                 } else {
@@ -193,8 +157,6 @@ async fn main() {
         return;
     }
 
-    // 处理 --uninstall：清理 shell 集成与缓存（默认、不询问），
-    // 配置文件问一次（y 才删）。它自己边做边打印 —— 交互提问必须紧跟上下文。
     if cli.uninstall {
         if let Err(e) = uninstall::run() {
             eprintln!("✗ {e}");
@@ -203,7 +165,6 @@ async fn main() {
         return;
     }
 
-    // 处理 --clear-cache：清空缓存后直接结束
     if cli.clear_cache {
         match Cache::clear() {
             Ok(Some(path)) => println!("✓ 已清空缓存：{}", path.display()),
@@ -216,15 +177,10 @@ async fn main() {
         return;
     }
 
-    // 处理「设置默认模式」：`pory -b <模式>` 不带文本、且 stdin 是终端时，
-    // 它是持久设置而非翻译（详见 try_set_mode 的说明）。
     match try_set_mode(&cli) {
         Ok(Some((mode, path))) => {
             println!("✓ 已把默认翻译模式设为 {mode}（{}）", path.display());
             println!("  以后不带 -b 的翻译都会按它路由。");
-            // 顺手确认这个模式**现在**能不能真正用上 AI。否则用户敲完就以为
-            // 切到 AI 了，下次翻译才发现一直在用传统机翻 —— 困惑点离得很远。
-            // 只提醒、不阻止：Key 可能马上就补上。
             if mode == Mode::Ai {
                 let cfg = Config::load();
                 let has_ready = cfg.ai.order.iter().any(|n| {
@@ -248,15 +204,12 @@ async fn main() {
         }
     }
 
-    // 把 async 逻辑包一层，出错时统一打印并返回非零退出码
     if let Err(e) = run(cli).await {
         eprintln!("✗ {e}");
-        // 退出码 1 让 shell 能感知失败（脚本里可判断）
         std::process::exit(1);
     }
 }
 
-/// 真正的执行流程
 async fn run(mut cli: Cli) -> Result<()> {
     let cfg = Config::load();
 
@@ -269,7 +222,6 @@ async fn run(mut cli: Cli) -> Result<()> {
     run_translation(&cli, &cfg, text, echo_source, None).await
 }
 
-/// 普通翻译与词典失败降级共用同一条执行路径。
 async fn run_translation(
     cli: &Cli,
     cfg: &Config,
@@ -315,7 +267,6 @@ async fn run_translation(
         translator.run(&job).await
     };
 
-    // 警告描述的是这次翻译过程，成败都要打；统计随错误一起返回，不会丢。
     for warning in &report.stats.warnings {
         eprintln!("⚠ {warning}");
     }
@@ -430,9 +381,6 @@ async fn run_dictionary(cli: &Cli, cfg: &Config, term: &str) -> Result<()> {
     }
 }
 
-/// 在单线程运行时等待任意请求，并显示指定文案。
-///
-/// 请求和动画在同一线程轮询，避免 stderr 同时写入导致输出交错。
 async fn with_progress<F: Future>(label: &str, future: F) -> F::Output {
     let fut = future;
     tokio::pin!(fut);
@@ -465,20 +413,6 @@ async fn translate_with_progress(translator: &mut Translator, job: &TranslateJob
     with_progress(progress::TRANSLATION_LABEL, translator.run(job)).await
 }
 
-/// 「设置默认模式」形态的判定与执行。
-///
-/// `pory -b <模式>` 单独出现、且 stdin 是终端时，含义是**持久设置**：
-/// 写进配置文件的 `mode`，以后每次都按它路由。这样「指定模式」就和缓存一样
-/// 有了两种粒度 —— 带文本是「这一次」，不带文本是「以后每次都这样」。
-///
-/// 判定刻意严格，三个条件缺一不可：
-/// 1. **没有文本参数，且 stdin 是终端**。`cat x | pory -b ai` 同样没有文本参数，
-///    但那是要翻译，所以必须排除管道 —— 这是「有没有输入」不能只看参数的原因。
-/// 2. **给了 `-b`**。
-/// 3. **`-b` 是唯一的参数**。若同时出现 `-t` / `--plain` 之类，说明本意是翻译
-///    （只是忘了带文本）—— 那就不猜意图去改配置，交给用法提示更安全。
-///
-/// 名字不是合法模式时直接报错、不写进配置 —— 写进去等于以后每次启动都报错。
 fn try_set_mode(cli: &Cli) -> Result<Option<(Mode, std::path::PathBuf)>> {
     if cli.command.is_some() || cli.text.is_some() || !std::io::stdin().is_terminal() {
         return Ok(None);
@@ -501,8 +435,6 @@ fn try_set_mode(cli: &Cli) -> Result<Option<(Mode, std::path::PathBuf)>> {
     Ok(Some((mode, path)))
 }
 
-/// 把 `-b` 的值解析成模式。模式的合法值只有两个 ——
-/// 这里是它们唯一的定义点，报错文案与校验都以它为准。
 fn parse_mode(name: &str) -> Result<Mode> {
     match name {
         "ai" => Ok(Mode::Ai),
@@ -513,7 +445,6 @@ fn parse_mode(name: &str) -> Result<Mode> {
     }
 }
 
-/// Parse the total translation timeout. Bound it to one day to avoid instant overflow.
 fn parse_timeout_secs(value: &str) -> std::result::Result<u64, String> {
     let seconds = value
         .parse::<u64>()
@@ -537,26 +468,6 @@ fn report_ai_candidates(candidates: &backend::ai::AiCandidates) {
     }
 }
 
-/// 按翻译模式构建后端链。
-///
-/// **mode 路由只发生在链构建**：产出仍是一条平链，调度与回退机制
-/// （translator.rs）对「模式」毫不知情 —— 这是双模式设计的支点，
-/// 也兑现了「策略在上层、机制在后端」的分工。
-///
-/// - **Ai 模式**：`ai.order` 里的提供商逐个构建（没填 api_key 的跳过），
-///   然后**拼接** traditional 全链 —— AI 全挂时传统兜底，工具永远可用。
-/// - **Traditional 模式**：只有 traditional 链，完全不碰 AI（省 tokens）。
-///
-/// 这条设计是 2026-09-21 定稿的，但它延续 2026-09-20 的教训：
-/// 主后端不可用时**继续建链而不是让工具罢工** —— 当年 `backend="ai"` 缺 Key
-/// 时保底链根本没跑，工具直接不可用。现在的形态从结构上杜绝了这个类别的 bug：
-/// AI 提供商缺 Key 根本不会进链，传统链永远在后面候着。
-///
-/// 警告打印的时机：构建发生在动画开始之前，stderr 当前行还没被占用，
-/// 直接 eprintln 是安全的（动画期打印会被 `\x1b[2K` 擦掉，见 Stats::warnings）。
-///
-/// 警告的合并规则：全部 AI 提供商都缺 api_key 时合并成**一条**警告
-/// —— 原因相同，逐条报等于同一句话刷屏；其他跳过原因各不相同，逐条报。
 fn build_mode_chain(cfg: &Config, mode: Mode) -> Result<Vec<Box<dyn Backend>>> {
     let mut chain: Vec<Box<dyn Backend>> = Vec::new();
     let mut skipped: Vec<(String, String)> = Vec::new();
@@ -574,7 +485,6 @@ fn build_mode_chain(cfg: &Config, mode: Mode) -> Result<Vec<Box<dyn Backend>>> {
                     .map(|ai| Box::new(ai) as Box<dyn Backend>),
             );
 
-            // AI 与传统后端使用不同名字空间；传统链始终保留作兜底。
             for name in &cfg.traditional.order {
                 if chain.iter().any(|backend| backend.name() == name) {
                     continue;
@@ -620,23 +530,12 @@ fn build_mode_chain(cfg: &Config, mode: Mode) -> Result<Vec<Box<dyn Backend>>> {
     Ok(chain)
 }
 
-/// 计算「第一语言 / 第二语言互翻」的备用目标。
-///
-/// 三个前置条件，缺一不换方向：
-/// 1. **源语言是 auto** —— 只有待检测时才知道原文是不是第一语言；
-///    显式给了 `-f` 说明用户已经告诉我们源语言了。
-/// 2. **用户没给 `-t`** —— 显式指定目标就是明确指令，不该被自动换掉。
-/// 3. **配置了 `secondary`** —— 留空即关闭互翻。
-///
-/// 配置里写了无法识别的语种时**只警告并关闭互翻**，不中断翻译 ——
-/// 与 `fallback` 里遇到不认识的后端名同一种处理。
 fn resolve_swap(cfg: &Config, from: &Lang, to: &Lang, target_given: bool) -> Option<Lang> {
     if !from.is_auto() || target_given || cfg.secondary.trim().is_empty() {
         return None;
     }
 
     match Lang::parse(&cfg.secondary) {
-        // 两个语言一样的话互翻没有意义（会翻成自己）
         Ok(alt) if alt != *to => Some(alt),
         Ok(_) => None,
         Err(e) => {
@@ -646,14 +545,12 @@ fn resolve_swap(cfg: &Config, from: &Lang, to: &Lang, target_given: bool) -> Opt
     }
 }
 
-/// 连续输入都在读 stdin 时用的错误提示（避免重复写三遍）
 const USAGE_HINT: &str = "没有可翻译的内容。用法：\n  \
      pory \"要翻译的文本\"\n  \
      echo \"文本\" | pory -t ja\n\
      查看全部用法：pory --help";
 
 fn resolve_input(cli_text: Option<String>) -> Result<String> {
-    // 情况一：命令行直接给了文本
     if let Some(t) = cli_text {
         if t.trim().is_empty() {
             return Err(PoryError::Input(USAGE_HINT.into()));
@@ -661,15 +558,6 @@ fn resolve_input(cli_text: Option<String>) -> Result<String> {
         return Ok(t);
     }
 
-    // 情况二：没给文本，尝试读 stdin。
-    //
-    // 但 **stdin 是终端时直接给用法提示，不去读** —— 终端上永远等不到输入，
-    // `read_to_string` 会一直阻塞到 EOF（用户得按 Ctrl-D 才能脱身），
-    // 观感就是「敲完命令卡住」。管道和重定向不受影响（它们的 stdin 不是终端）。
-    //
-    // （2026-09-20 补：这段判断原来没有，当时的注释声称「终端没输入」与
-    // 「空管道」反应相同，所以不用判终端 —— 实测是错的：空管道立即可读、
-    // 立即报提示，终端则阻塞。注释写的是它以为的行为。）
     if std::io::stdin().is_terminal() {
         return Err(PoryError::Input(USAGE_HINT.into()));
     }
@@ -719,7 +607,6 @@ mod tests {
         assert!(Cli::try_parse_from(["pory", "dict", "hello", "-b", "traditional"]).is_err());
     }
 
-    /// 造一份「第二语言是指定值」的配置
     fn 配置(second: &str) -> Config {
         Config {
             secondary: second.to_string(),
@@ -740,7 +627,6 @@ mod tests {
 
     #[test]
     fn 显式指定目标时不换方向() {
-        // 用户写了 -t zh，那是明确指令，不该被自动改成 en
         let cfg = 配置("en");
         let from = Lang::parse("auto").unwrap();
         let to = Lang::parse("zh").unwrap();
@@ -749,7 +635,6 @@ mod tests {
 
     #[test]
     fn 显式指定源语言时不换方向() {
-        // 源语言已知，不需要靠检测判断「原文是不是第一语言」
         let cfg = 配置("en");
         let from = Lang::parse("ja").unwrap();
         let to = Lang::parse("zh").unwrap();
@@ -766,7 +651,6 @@ mod tests {
 
     #[test]
     fn second_与第一语言相同时关闭互翻() {
-        // 互翻成自己等于没翻，还可能与第一语言来回绕
         let cfg = 配置("zh-CN");
         let from = Lang::parse("auto").unwrap();
         let to = Lang::parse("zh").unwrap();
@@ -775,23 +659,18 @@ mod tests {
 
     #[test]
     fn second_不合法时只关闭互翻不中断() {
-        // 与 fallback 里遇到不认识的后端名同一种处理：警告 + 跳过
         let cfg = 配置("klingon");
         let from = Lang::parse("auto").unwrap();
         let to = Lang::parse("zh").unwrap();
         assert_eq!(resolve_swap(&cfg, &from, &to, false), None);
     }
 
-    // ── build_mode_chain 的测试 ──
-
-    /// 造一份配置：AI order 里列出若干提供商名
     fn 配置_ai(order: &[&str]) -> Config {
         let mut cfg = Config::default();
         cfg.ai.order = order.iter().map(|s| s.to_string()).collect();
         cfg
     }
 
-    /// 给配置加一个填了 Key 的提供商（默认一个模型）
     fn 加提供商(cfg: &mut Config, name: &str, models: &[&str]) {
         cfg.ai.providers.insert(
             name.to_string(),
@@ -804,11 +683,6 @@ mod tests {
         );
     }
 
-    /// AI 提供商全部缺 Key 时**不能让传统兜底失效**。
-    ///
-    /// 这是「`pory -b ai` 之后整个工具不能用」那个老 bug 的守门测试的直系后代：
-    /// 当年主后端构建失败用 `?` 直接返回，保底链根本没跑。现在的形态从结构上
-    /// 杜绝了它 —— 缺 Key 的提供商根本不进链，传统链永远候着。
     #[test]
     fn ai_提供商全缺_key_时链落传统() {
         let cfg = 配置_ai(&["zhipu"]);
@@ -823,7 +697,6 @@ mod tests {
         assert_eq!(chain.len(), 4, "传统四家全在");
     }
 
-    /// 有可用提供商时：实例名 = 提供商:模型，传统全链跟在后面兜底
     #[test]
     fn ai_可用时链首为实例_传统随后() {
         let mut cfg = 配置_ai(&["zhipu"]);
@@ -843,8 +716,6 @@ mod tests {
         );
     }
 
-    /// **一个提供商多个模型 → 展开为多个实例**，按 models 声明顺序；
-    /// 同提供商的备选模型排在下一家提供商之前
     #[test]
     fn 一个提供商多个模型按序展开() {
         let mut cfg = 配置_ai(&["zhipu", "siliconflow"]);
@@ -863,7 +734,6 @@ mod tests {
         );
     }
 
-    /// models 为空的提供商不可用（没模型可调），跳过并警告
     #[test]
     fn models_为空的提供商跳过() {
         let mut cfg = 配置_ai(&["empty", "zhipu"]);
@@ -874,7 +744,6 @@ mod tests {
         assert_eq!(chain[0].name(), "zhipu:m");
     }
 
-    /// 同一提供商在 order 里重复列出 → 视为一次，模型不重复展开
     #[test]
     fn ai_order_重复提供商只展开一次() {
         let mut cfg = 配置_ai(&["zhipu", "zhipu"]);
@@ -884,7 +753,6 @@ mod tests {
         assert_eq!(chain.iter().filter(|b| b.name() == "zhipu:m").count(), 1);
     }
 
-    /// order 列了名字但没写配置表 → 跳过，不影响其余链
     #[test]
     fn order_提到未配置的提供商时跳过() {
         let mut cfg = 配置_ai(&["ghost", "zhipu"]);
@@ -894,7 +762,6 @@ mod tests {
         assert_eq!(chain[0].name(), "zhipu:m", "ghost 被跳过，zhipu 顶上");
     }
 
-    /// provider 名字不合法（白名单外）→ 跳过，不让脏名字进缓存键
     #[test]
     fn provider_名字非法时跳过() {
         let cfg = 配置_ai(&["ZHIPU"]);
@@ -903,7 +770,6 @@ mod tests {
         assert_eq!(chain[0].name(), "msedge");
     }
 
-    /// traditional 模式下**完全不碰 AI** —— 即使提供商配置齐全
     #[test]
     fn traditional_模式不碰_ai() {
         let mut cfg = 配置_ai(&["zhipu"]);
@@ -916,13 +782,11 @@ mod tests {
         );
     }
 
-    /// traditional.order 全是未知名 → 只能报错（链为空，没东西可译）
     #[test]
     fn traditional_链全错名时报错() {
         let mut cfg = Config::default();
         cfg.traditional.order = vec!["foo".to_string()];
 
-        // 用 match 而非 unwrap_err：Box<dyn Backend> 没有 Debug，unwrap_err 编译不过
         let msg = match build_mode_chain(&cfg, Mode::Traditional) {
             Ok(_) => panic!("链为空，应当报错"),
             Err(e) => e.to_string(),
@@ -933,7 +797,6 @@ mod tests {
         );
     }
 
-    /// order 里写重复 → 去重（同一条链里同名后端出现两次没有意义）
     #[test]
     fn traditional_链自动去重() {
         let mut cfg = Config::default();
@@ -950,7 +813,6 @@ mod tests {
         );
     }
 
-    /// -b 的值只认两个模式名 —— 传统后端名不是模式名
     #[test]
     fn parse_mode_只认两个值() {
         assert_eq!(parse_mode("ai").unwrap(), Mode::Ai);

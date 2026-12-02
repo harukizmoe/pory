@@ -9,7 +9,6 @@ use tokio::time::{timeout_at, Instant};
 
 const CACHE_VERSION: &str = "dictionary-json-v3";
 
-/// 用具体词条示范多词性、分义项和双语例句的目标形态。
 const FEW_SHOT: &str = r#"示例一（英语词条，中文释义）：
 term: {"term":"hello"}
 entry: {"headword":"hello","headword_translation":"你好；喂；哈罗","pronunciation":"英 /həˈləʊ/；美 /həˈloʊ/","parts":[{"name":"int.","senses":[{"definition":"used to greet someone or begin a phone conversation","translation":"你好；喂","label":"口语","examples":[{"original":"Hello, everyone!","translation":"大家好！"}]},{"definition":"used to attract someone's attention","translation":"喂；哎","label":null,"examples":[{"original":"Hello? Is anyone there?","translation":"喂？有人在吗？"}]}]},{"name":"n.","senses":[{"definition":"an utterance used as a greeting","translation":"招呼；问候","label":null,"examples":[{"original":"She gave me a quick hello.","translation":"她匆匆向我打了声招呼。"}]}]}]}
@@ -22,12 +21,10 @@ entry: {"headword":"画蛇添足","headword_translation":"to spoil the effect by
 term: {"term":"こんにちは"}
 entry: {"headword":"こんにちは","headword_translation":"你好；您好","pronunciation":"こんにちは","parts":[{"name":"感動詞","senses":[{"definition":"人に会ったときのあいさつの言葉","translation":"你好；您好","label":null,"examples":[{"original":"こんにちは、元気ですか。","translation":"你好，最近好吗？"}]}]}]}"#;
 
-/// 词典入口只开放中、日、英；自动检测作为源语种占位值。
 pub(crate) fn supports_language(lang: &Lang) -> bool {
     matches!(lang.code(), "zh-CN" | "zh-TW" | "en" | "ja")
 }
 
-/// 一组词性下的多个义项。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PartOfSpeech {
     pub name: Option<String>,
@@ -35,7 +32,6 @@ pub(crate) struct PartOfSpeech {
     pub senses: Vec<Sense>,
 }
 
-/// 一个释义及其可选的目标语说明和例句。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Sense {
     pub definition: String,
@@ -47,7 +43,6 @@ pub(crate) struct Sense {
     pub examples: Vec<Example>,
 }
 
-/// 原文例句及其可选译文。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Example {
     pub original: String,
@@ -55,7 +50,6 @@ pub(crate) struct Example {
     pub translation: Option<String>,
 }
 
-/// AI 返回的词条结构；词头直译必需，其他字段按可用信息填写。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct DictionaryEntry {
     pub headword: String,
@@ -65,34 +59,23 @@ pub(crate) struct DictionaryEntry {
     pub parts: Vec<PartOfSpeech>,
 }
 
-/// 成功结果同时记录模型与缓存来源，供状态行如实展示。
 pub(crate) struct LookupResult {
     pub entry: DictionaryEntry,
     pub model: String,
     pub cached: bool,
 }
 
-/// 一次查词所需的输入、AI 候选和缓存策略。
 pub(crate) struct LookupRequest<'a> {
-    /// 用户输入的词头或词组。
     pub term: &'a str,
-    /// 源语种；auto 表示由模型识别。
     pub from: &'a Lang,
-    /// 默认释义目标语。
     pub to: &'a Lang,
-    /// 源语种与默认目标相同时使用的备用目标语。
     pub to_if_same: Option<&'a Lang>,
-    /// 按配置顺序排列的可用模型。
     pub models: &'a [Ai],
-    /// 词条缓存；None 表示本次完全不读写缓存。
     pub cache: Option<&'a mut Cache>,
-    /// 强制忽略已有缓存并更新结果。
     pub refresh: bool,
-    /// AI 候选共享的总时限。
     pub timeout: Duration,
 }
 
-/// 按 AI 模型顺序查词；只缓存能够解析并通过结构校验的词条。
 pub(crate) async fn lookup(request: LookupRequest<'_>) -> Result<LookupResult> {
     let LookupRequest {
         term,
@@ -113,7 +96,6 @@ pub(crate) async fn lookup(request: LookupRequest<'_>) -> Result<LookupResult> {
 
     let deadline = Instant::now() + timeout;
     let system = build_prompt(from, to, to_if_same);
-    // JSON 编码把用户输入明确限定为数据字段，而不是系统指令的一部分。
     let user = serde_json::json!({ "term": term }).to_string();
     let mut failures = Vec::new();
 
@@ -177,7 +159,6 @@ pub(crate) async fn lookup(request: LookupRequest<'_>) -> Result<LookupResult> {
     )))
 }
 
-/// 只接受 JSON 词条，并清理控制字符，避免模型输出破坏终端布局。
 fn parse_entry(content: &str) -> Result<DictionaryEntry> {
     let content = content.trim();
     let content = content
@@ -283,7 +264,6 @@ fn build_prompt(from: &Lang, to: &Lang, to_if_same: Option<&Lang>) -> String {
     prompt
 }
 
-/// 把词条渲染成便于终端扫读的分层文本，首要词性与词头直译同列。
 pub(crate) fn render(entry: &DictionaryEntry, color: bool) -> String {
     let mut lines = Vec::new();
     let mut title = if color {
