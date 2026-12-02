@@ -1,4 +1,3 @@
-
 use owo_colors::OwoColorize;
 use std::io::IsTerminal;
 use std::time::Duration;
@@ -12,7 +11,7 @@ const SPIN: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'
 pub const TRANSLATION_LABEL: &str = "正在翻译";
 
 pub fn enabled() -> bool {
-    std::io::stderr().is_terminal()
+    crate::style::color_enabled(std::io::stderr().is_terminal())
 }
 
 #[cfg(test)]
@@ -40,7 +39,7 @@ pub fn frame_text_for(label: &str, frame: usize, elapsed: Duration) -> String {
         body.push_str(&match (i as isize - head).abs() {
             0 => lit.bright_cyan().to_string(),
             1 => lit.cyan().to_string(),
-            _ => lit.bright_black().to_string(),
+            _ => lit.dimmed().to_string(),
         });
     }
 
@@ -48,7 +47,7 @@ pub fn frame_text_for(label: &str, frame: usize, elapsed: Duration) -> String {
         "{} {} {}",
         SPIN[frame % SPIN.len()].to_string().bright_cyan(),
         body,
-        format!("{:.1}s", elapsed.as_secs_f32()).bright_black(),
+        format!("{:.1}s", elapsed.as_secs_f32()).dimmed(),
     )
 }
 

@@ -10,7 +10,7 @@
 ```console
 $ pory "今天天气不错"
 The weather is nice today
-◈ zh-CN ⇄ en · msedge · 1 block · cache 0/1 · 0.5s
+◈ zh-CN ⇄ en · msedge · 1 块 · 缓存命中 0/1 · 0.5s
 ```
 
 `◈` 状态行显示语言、后端和耗时，并写入 **stderr**；重定向 stdout 只会得到译文。

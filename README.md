@@ -12,7 +12,7 @@ each result.
 ```console
 $ pory "今天天气不错"
 The weather is nice today
-◈ zh-CN ⇄ en · msedge · 1 block · cache 0/1 · 0.5s
+◈ zh-CN ⇄ en · msedge · 1 块 · 缓存命中 0/1 · 0.5s
 ```
 
 The `◈` status line goes to **stderr**; redirecting stdout gives you only the translation.

@@ -1,4 +1,3 @@
-
 mod backend;
 mod cache;
 mod config;
@@ -8,6 +7,7 @@ mod lang;
 mod progress;
 mod render;
 mod shell;
+mod style;
 mod translator;
 mod uninstall;
 
@@ -36,7 +36,7 @@ enum Command {
     about = "A terminal translator and dictionary",
     long_about = "pory translates text and looks up dictionary entries.\n\n\
                   Reads from stdin when no text is given, so it pipes well:\n  \
-                  echo hello | pory -t ja\n\
+                  echo hello | pory -t ja\n\n\
                   pory dict hello"
 )]
 struct Cli {
@@ -129,11 +129,11 @@ async fn main() {
     if cli.init {
         match Config::save() {
             Ok(path) => {
-                println!("✓ 已生成配置文件：{}", path.display());
+                style::println_ok(&format!("已生成配置文件：{}", path.display()));
                 println!("  打开它填入 API Key（如果用 AI 后端）或调整默认语种。");
             }
             Err(e) => {
-                eprintln!("✗ {e}");
+                style::eprintln_err(&e.to_string());
                 std::process::exit(1);
             }
         }
@@ -150,7 +150,7 @@ async fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("✗ {e}");
+                style::eprintln_err(&e.to_string());
                 std::process::exit(1);
             }
         }
@@ -159,7 +159,7 @@ async fn main() {
 
     if cli.uninstall {
         if let Err(e) = uninstall::run() {
-            eprintln!("✗ {e}");
+            style::eprintln_err(&e.to_string());
             std::process::exit(1);
         }
         return;
@@ -167,10 +167,10 @@ async fn main() {
 
     if cli.clear_cache {
         match Cache::clear() {
-            Ok(Some(path)) => println!("✓ 已清空缓存：{}", path.display()),
+            Ok(Some(path)) => style::println_ok(&format!("已清空缓存：{}", path.display())),
             Ok(None) => println!("缓存本来就是空的，无需清理。"),
             Err(e) => {
-                eprintln!("✗ {e}");
+                style::eprintln_err(&e.to_string());
                 std::process::exit(1);
             }
         }
@@ -179,7 +179,10 @@ async fn main() {
 
     match try_set_mode(&cli) {
         Ok(Some((mode, path))) => {
-            println!("✓ 已把默认翻译模式设为 {mode}（{}）", path.display());
+            style::println_ok(&format!(
+                "已把默认翻译模式设为 {mode}（{}）",
+                path.display()
+            ));
             println!("  以后不带 -b 的翻译都会按它路由。");
             if mode == Mode::Ai {
                 let cfg = Config::load();
@@ -191,7 +194,7 @@ async fn main() {
                         .unwrap_or(false)
                 });
                 if !has_ready {
-                    eprintln!("⚠ 还没有任何可用的 AI 提供商（需填 api_key 且列出 models），翻译会直接用传统机翻。");
+                    style::eprintln_warn("还没有任何可用的 AI 提供商（需填 api_key 且列出 models），翻译会直接用传统机翻。");
                     eprintln!("  打开配置文件，按 [ai] 段注释填一个免费档（如智谱）即可用上 AI。");
                 }
             }
@@ -199,13 +202,13 @@ async fn main() {
         }
         Ok(None) => {}
         Err(e) => {
-            eprintln!("✗ {e}");
+            style::eprintln_err(&e.to_string());
             std::process::exit(1);
         }
     }
 
     if let Err(e) = run(cli).await {
-        eprintln!("✗ {e}");
+        style::eprintln_err(&e.to_string());
         std::process::exit(1);
     }
 }
@@ -268,7 +271,7 @@ async fn run_translation(
     };
 
     for warning in &report.stats.warnings {
-        eprintln!("⚠ {warning}");
+        style::eprintln_warn(warning);
     }
 
     let result = report.outcome?;
@@ -343,31 +346,26 @@ async fn run_dictionary(cli: &Cli, cfg: &Config, term: &str) -> Result<()> {
             report_ai_candidates(&candidates);
             if let Some(cache) = cache.as_ref() {
                 if let Err(error) = cache.save() {
-                    eprintln!("⚠ 词条缓存保存失败（不影响本次结果）：{error}");
+                    style::eprintln_warn(&format!("词条缓存保存失败（不影响本次结果）：{error}"));
                 }
             }
-            println!(
-                "{}",
-                dictionary::render(&result.entry, std::io::stdout().is_terminal())
-            );
+            let tty = std::io::stdout().is_terminal();
+            let color = style::color_enabled(tty);
+            let width = tty.then(dictionary::terminal_width).flatten();
+            println!("{}", dictionary::render(&result.entry, color, width));
             let cache_status = if !use_cache {
-                "cache off"
+                "未用缓存"
             } else if result.cached {
-                "cache hit"
+                "缓存命中"
             } else {
-                "AI generated"
+                "新生成"
             };
             let status = format!(
                 "◈ AI 生成（非权威） · {} · {cache_status} · {:.1}s",
                 result.model,
                 started.elapsed().as_secs_f64()
             );
-            if std::io::stderr().is_terminal() {
-                use owo_colors::OwoColorize;
-                eprintln!("{}", status.bright_black());
-            } else {
-                eprintln!("{status}");
-            }
+            eprintln!("{}", style::dim(&status, style::stderr_color()));
             Ok(())
         }
         Err(error) => {
@@ -375,7 +373,9 @@ async fn run_dictionary(cli: &Cli, cfg: &Config, term: &str) -> Result<()> {
             if remaining < std::time::Duration::from_secs(1) {
                 return Err(PoryError::DictionaryTimeout(timeout.as_secs()));
             }
-            eprintln!("⚠ AI 词条不可用，降级为普通翻译（仅翻译，非词条）：{error}");
+            style::eprintln_warn(&format!(
+                "AI 词条不可用，降级为普通翻译（仅翻译，非词条）：{error}"
+            ));
             run_translation(cli, cfg, term.to_string(), false, Some(remaining)).await
         }
     }
@@ -458,13 +458,13 @@ fn parse_timeout_secs(value: &str) -> std::result::Result<u64, String> {
 
 fn report_ai_candidates(candidates: &backend::ai::AiCandidates) {
     if !candidates.no_key.is_empty() {
-        eprintln!(
-            "⚠ AI 提供商未填 api_key，已跳过：{}",
+        style::eprintln_warn(&format!(
+            "AI 提供商未填 api_key，已跳过：{}",
             candidates.no_key.join("、")
-        );
+        ));
     }
     for (name, why) in &candidates.skipped {
-        eprintln!("⚠ 跳过后端 `{name}`：{why}");
+        style::eprintln_warn(&format!("跳过后端 `{name}`：{why}"));
     }
 }
 
@@ -509,7 +509,7 @@ fn build_mode_chain(cfg: &Config, mode: Mode) -> Result<Vec<Box<dyn Backend>>> {
     }
 
     for (name, why) in &skipped {
-        eprintln!("⚠ 跳过后端 `{name}`：{why}");
+        style::eprintln_warn(&format!("跳过后端 `{name}`：{why}"));
     }
 
     if chain.is_empty() {
@@ -523,7 +523,7 @@ fn build_mode_chain(cfg: &Config, mode: Mode) -> Result<Vec<Box<dyn Backend>>> {
     }
 
     if mode == Mode::Ai && ai_ready == 0 {
-        eprintln!("⚠ 没有可用的 AI 提供商，本次将直接使用传统机翻。");
+        style::eprintln_warn("没有可用的 AI 提供商，本次将直接使用传统机翻。");
         eprintln!("  打开配置文件，按 [ai] 段注释填一个提供商（含 api_key）即可用上 AI 翻译。");
     }
 
@@ -539,7 +539,7 @@ fn resolve_swap(cfg: &Config, from: &Lang, to: &Lang, target_given: bool) -> Opt
         Ok(alt) if alt != *to => Some(alt),
         Ok(_) => None,
         Err(e) => {
-            eprintln!("⚠ 配置里的 secondary 无效，已关闭互翻：{e}");
+            style::eprintln_warn(&format!("配置里的 secondary 无效，已关闭互翻：{e}"));
             None
         }
     }

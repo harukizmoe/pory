@@ -1,7 +1,6 @@
-
+use crate::style;
 use crate::translator::{Stats, TranslateJob};
 use owo_colors::OwoColorize;
-use std::io::IsTerminal;
 
 pub fn print_result(
     job: &TranslateJob,
@@ -19,25 +18,25 @@ pub fn print_result(
 
     if echo_source {
         let line = format!("↳ {}", truncate(&job.text, 120));
-        if std::io::stderr().is_terminal() {
-            eprintln!("{}", line.bright_black());
+        if style::stderr_color() {
+            eprintln!("{}", line.dimmed());
         } else {
             eprintln!("{line}");
         }
     }
 
-    if std::io::stdout().is_terminal() {
+    if style::stdout_color() {
         println!("{}", result.bold());
     } else {
         println!("{result}");
     }
 
     let note = footnote(job, stats, refresh, use_cache);
-    if std::io::stderr().is_terminal() {
+    if style::stderr_color() {
         if stats.backends.len() > 1 {
             eprintln!("{}", note.yellow());
         } else {
-            eprintln!("{}", note.bright_black());
+            eprintln!("{}", note.dimmed());
         }
     } else {
         eprintln!("{note}");
@@ -48,21 +47,22 @@ const MARK: &str = "◈";
 
 fn footnote(job: &TranslateJob, stats: &Stats, refresh: bool, use_cache: bool) -> String {
     let blocks = stats.hits + stats.misses;
-    let mut parts = vec![lang_pair(job), stats.backends.join(" → ")];
+    let mut parts = vec![lang_pair(job)];
+
+    if !stats.backends.is_empty() {
+        parts.push(stats.backends.join(" → "));
+    }
 
     if blocks > 0 {
-        parts.push(format!(
-            "{blocks} block{}",
-            if blocks == 1 { "" } else { "s" }
-        ));
+        parts.push(format!("{blocks} 块"));
     }
 
     if !use_cache {
-        parts.push("cache off".to_string());
+        parts.push("未用缓存".to_string());
     } else if refresh {
-        parts.push("cache refreshed".to_string());
+        parts.push("已刷新缓存".to_string());
     } else if blocks > 0 {
-        parts.push(format!("cache {}/{}", stats.hits, blocks));
+        parts.push(format!("缓存命中 {}/{}", stats.hits, blocks));
     }
 
     parts.push(format!("{:.1}s", stats.duration.as_secs_f64()));
@@ -116,7 +116,7 @@ mod tests {
         let note = footnote(&任务("zh", "en", None), &统计(12, 6), false, true);
         assert_eq!(
             note,
-            "◈ zh-CN › en · mymemory · 18 blocks · cache 12/18 · 0.0s"
+            "◈ zh-CN › en · mymemory · 18 块 · 缓存命中 12/18 · 0.0s"
         );
         assert!(
             note.starts_with(&format!("{MARK} ")),
@@ -133,19 +133,18 @@ mod tests {
     }
 
     #[test]
-    fn 单块用单数() {
+    fn 单块用块() {
         let note = footnote(&任务("zh", "en", None), &统计(0, 1), false, true);
-        assert!(note.contains(" · 1 block · "), "实际：{note}");
-        assert!(!note.contains("1 blocks"), "实际：{note}");
+        assert!(note.contains(" · 1 块 · "), "实际：{note}");
     }
 
     #[test]
     fn 缓存关闭与刷新各有文案() {
         let off = footnote(&任务("zh", "en", None), &统计(0, 18), false, false);
-        assert!(off.contains("cache off"), "实际：{off}");
+        assert!(off.contains("未用缓存"), "实际：{off}");
 
         let refreshed = footnote(&任务("zh", "en", None), &统计(0, 18), true, true);
-        assert!(refreshed.contains("cache refreshed"), "实际：{refreshed}");
+        assert!(refreshed.contains("已刷新缓存"), "实际：{refreshed}");
     }
 
     #[test]

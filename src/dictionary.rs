@@ -2,6 +2,7 @@ use crate::backend::{ai::Ai, Backend};
 use crate::cache::{cache_key, Cache};
 use crate::error::{PoryError, Result};
 use crate::lang::Lang;
+use crate::style;
 use owo_colors::OwoColorize;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -264,7 +265,11 @@ fn build_prompt(from: &Lang, to: &Lang, to_if_same: Option<&Lang>) -> String {
     prompt
 }
 
-pub(crate) fn render(entry: &DictionaryEntry, color: bool) -> String {
+pub(crate) fn terminal_width() -> Option<usize> {
+    terminal_size::terminal_size().map(|(width, _)| width.0 as usize)
+}
+
+pub(crate) fn render(entry: &DictionaryEntry, color: bool, width: Option<usize>) -> String {
     let mut lines = Vec::new();
     let mut title = if color {
         entry.headword.italic().underline().to_string()
@@ -273,75 +278,158 @@ pub(crate) fn render(entry: &DictionaryEntry, color: bool) -> String {
     };
     if let Some(pronunciation) = &entry.pronunciation {
         title.push_str("  [");
-        let pronunciation = if color {
-            pronunciation.bright_black().to_string()
-        } else {
-            pronunciation.clone()
-        };
-        title.push_str(&pronunciation);
+        title.push_str(&style::dim(pronunciation, color));
         title.push(']');
     }
     title.push_str("  →  ");
     if let Some(name) = entry.parts.first().and_then(|part| part.name.as_ref()) {
-        let name = if color {
-            name.bright_green().bold().to_string()
-        } else {
-            name.clone()
-        };
-        title.push_str(&name);
+        title.push_str(&part_name(name, color));
         title.push(' ');
     }
     title.push_str(&entry.headword_translation);
     lines.push(title);
 
     for (part_index, part) in entry.parts.iter().enumerate() {
+        if part_index > 0 {
+            lines.push(String::new());
+        }
         for (sense_index, sense) in part.senses.iter().enumerate() {
-            let mut line = String::new();
-            line.push_str(&format!("{}. ", sense_index + 1));
+            let mut plain_prefix = format!("{}. ", sense_index + 1);
+            let mut styled_prefix = plain_prefix.clone();
             if part_index > 0 && sense_index == 0 {
                 if let Some(name) = &part.name {
-                    let name = if color {
-                        name.bright_green().bold().to_string()
-                    } else {
-                        name.clone()
-                    };
-                    line.push_str(&name);
-                    line.push(' ');
+                    plain_prefix.push_str(name);
+                    plain_prefix.push(' ');
+                    styled_prefix.push_str(&part_name(name, color));
+                    styled_prefix.push(' ');
                 }
             }
-
             if let Some(label) = &sense.label {
-                let label = format!("[{label}] ");
-                let label = if color {
-                    label.cyan().to_string()
-                } else {
-                    label
-                };
-                line.push_str(&label);
+                let raw = format!("[{label}] ");
+                plain_prefix.push_str(&raw);
+                styled_prefix.push_str(&if color { raw.cyan().to_string() } else { raw });
             }
-            line.push_str(&sense.definition);
-            if let Some(translation) = &sense.translation {
-                line.push_str("  ");
-                line.push_str(translation);
-            }
-            lines.push(line);
+
+            let body = match &sense.translation {
+                Some(translation) => format!("{}  {}", sense.definition, translation),
+                None => sense.definition.clone(),
+            };
+            push_wrapped(
+                &mut lines,
+                &styled_prefix,
+                &plain_prefix,
+                &body,
+                width,
+                false,
+            );
 
             for example in &sense.examples {
-                let mut line = format!("   ≫ {}", example.original);
-                if let Some(translation) = &example.translation {
-                    line.push_str("  ");
-                    line.push_str(translation);
-                }
-                lines.push(if color {
-                    line.bright_black().to_string()
-                } else {
-                    line
-                });
+                let body = match &example.translation {
+                    Some(translation) => format!("{}  {}", example.original, translation),
+                    None => example.original.clone(),
+                };
+                push_wrapped(&mut lines, "   ≫ ", "   ≫ ", &body, width, color);
             }
         }
     }
 
     lines.join("\n")
+}
+
+fn part_name(name: &str, color: bool) -> String {
+    if color {
+        name.bright_green().bold().to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn push_wrapped(
+    lines: &mut Vec<String>,
+    styled_prefix: &str,
+    plain_prefix: &str,
+    body: &str,
+    width: Option<usize>,
+    dim: bool,
+) {
+    let indent = display_width(plain_prefix);
+    let chunks = match width {
+        Some(width) if width > indent + 8 => {
+            let avail = width - indent;
+            wrap_text(body, avail, avail)
+        }
+        _ => vec![body.to_string()],
+    };
+
+    for (index, chunk) in chunks.iter().enumerate() {
+        let line = if index == 0 {
+            format!("{styled_prefix}{chunk}")
+        } else {
+            format!("{}{chunk}", " ".repeat(indent))
+        };
+        lines.push(if dim { style::dim(&line, true) } else { line });
+    }
+}
+
+fn wrap_text(text: &str, first: usize, rest: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    let mut width = 0usize;
+    let mut limit = first.max(1);
+    let mut last_break: Option<usize> = None;
+
+    for ch in text.chars() {
+        let char_width = char_width(ch);
+        if width + char_width > limit && !line.is_empty() {
+            let split = match last_break {
+                Some(position) if display_width(&line[..position]) * 2 >= limit => position,
+                _ => line.len(),
+            };
+            out.push(line[..split].trim_end().to_string());
+            line = line[split..].trim_start().to_string();
+            width = display_width(&line);
+            limit = rest.max(1);
+            last_break = line
+                .char_indices()
+                .filter(|(_, c)| c.is_whitespace())
+                .map(|(index, c)| index + c.len_utf8())
+                .next_back();
+        }
+        line.push(ch);
+        width += char_width;
+        if ch.is_whitespace() {
+            last_break = Some(line.len());
+        }
+    }
+
+    if !line.trim().is_empty() {
+        out.push(line.trim_end().to_string());
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+fn char_width(ch: char) -> usize {
+    let code = ch as u32;
+    let wide = (0x1100..=0x115F).contains(&code)
+        || (0x2E80..=0xA4CF).contains(&code)
+        || (0xAC00..=0xD7A3).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0xFE30..=0xFE4F).contains(&code)
+        || (0xFF00..=0xFF60).contains(&code)
+        || (0xFFE0..=0xFFE6).contains(&code)
+        || (0x1F300..=0x1FAFF).contains(&code);
+    if wide {
+        2
+    } else {
+        1
+    }
 }
 
 #[cfg(test)]
@@ -369,10 +457,11 @@ mod tests {
             r#"{"headword":"hello","headword_translation":"你好；喂；哈罗","parts":[{"name":"interjection","senses":[{"definition":"used as a greeting","translation":"你好","examples":[{"original":"Hello there!","translation":"你好呀！"}]}]},{"name":"noun","senses":[{"definition":"an utterance used as a greeting","translation":"问候语","examples":[{"original":"She gave me a hello.","translation":"她向我打了声招呼。"}]}]}]}"#,
         )
         .unwrap();
-        let output = render(&entry, false);
+        let output = render(&entry, false, None);
 
         assert!(output.starts_with("hello  →  int. 你好；喂；哈罗\n1. used as a greeting  你好"));
         assert!(output.contains("1. n. an utterance used as a greeting  问候语"));
+        assert!(output.contains("\n\n1. n."), "新词性前应有空行：{output}");
         assert!(!output.contains("interjection"));
         assert!(!output.contains("noun"));
         assert!(output.contains("≫ Hello there!  你好呀！"));
@@ -384,13 +473,39 @@ mod tests {
             r#"{"headword":"世界","headword_translation":"the world","pronunciation":"shìjiè","parts":[{"name":"名词","senses":[{"definition":"地球以及地球上的所有国家、地区和人民。","translation":"the world","examples":[{"original":"世界各地的人们都在关注这场比赛。","translation":"People around the world are following the match."}]},{"definition":"人类社会及其整体状况。","translation":"the world; human society","examples":[{"original":"科技正在改变我们的世界。","translation":"Technology is changing our world."}]}]}]}"#,
         )
         .unwrap();
-        let output = render(&entry, false);
+        let output = render(&entry, false, None);
 
         assert!(output.starts_with(
             "世界  [shìjiè]  →  n. the world\n1. 地球以及地球上的所有国家、地区和人民。  the world"
         ));
         assert!(output.contains("2. 人类社会及其整体状况。  the world; human society"));
         assert!(output.contains("   ≫ 世界各地的人们都在关注这场比赛。  People around the world are following the match."));
+    }
+
+    #[test]
+    fn 窄终端换行不超宽且悬挂缩进() {
+        let entry = parse_entry(
+            r#"{"headword":"x","headword_translation":"y","parts":[{"name":"n.","senses":[{"definition":"aaaa bbbb cccc dddd eeee ffff gggg","translation":"译文","examples":[{"original":"example one two three four five six","translation":"例句"}]}]}]}"#,
+        )
+        .unwrap();
+        let output = render(&entry, false, Some(30));
+
+        for line in output.lines().skip(1) {
+            assert!(display_width(line) <= 30, "超宽：{line:?}");
+        }
+        let continuation = output
+            .lines()
+            .find(|line| line.starts_with("   ") && line.trim_start().starts_with("ffff"));
+        assert!(continuation.is_some(), "缺少悬挂缩进的续行：{output}");
+
+        let joined = output
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(joined.contains("aaaa") && joined.contains("gggg"));
+        assert!(joined.contains("译文"));
     }
 
     #[test]
@@ -430,7 +545,7 @@ mod tests {
             r#"{"headword":"hello","headword_translation":"你好；喂；哈罗","pronunciation":"həˈləʊ","parts":[{"name":"exclamation","senses":[{"definition":"used as a greeting","translation":"打招呼时使用","label":"口语","examples":[{"original":"Hello there!","translation":"你好呀！"}]}]}]}"#,
         )
         .unwrap();
-        let output = render(&entry, false);
+        let output = render(&entry, false, None);
 
         assert_eq!(
             output,

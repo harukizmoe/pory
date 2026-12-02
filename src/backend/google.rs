@@ -1,7 +1,4 @@
-
-use crate::backend::{
-    explicit_same_language, http_client, net_err, same_language_hit, Backend, Request,
-};
+use crate::backend::{http_client, net_err, same_language_hit, Backend, Request};
 use crate::error::{PoryError, Result};
 
 const ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
@@ -45,10 +42,6 @@ impl Google {
 
         let tl = req.to.code().to_string();
 
-        if let Some(same) = explicit_same_language(&req.from, &tl, &req.text) {
-            return Ok(same);
-        }
-
         let (text, detected) = self.fetch(&req.text, &sl, &tl).await?;
 
         let same = same_language_hit(detected.as_deref(), &tl, &text, &req.text);
@@ -57,7 +50,7 @@ impl Google {
                 let (swapped, _) = self.fetch(&req.text, "auto", alt.code()).await?;
                 return Ok(swapped);
             }
-            eprintln!("⚠ 原文已经是目标语言，原样返回");
+            crate::style::eprintln_warn("原文已经是目标语言，原样返回");
             return Ok(req.text.clone());
         }
 

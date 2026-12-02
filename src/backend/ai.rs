@@ -1,4 +1,3 @@
-
 use crate::backend::{http_client, net_err, Backend, Request};
 use crate::config::{is_valid_provider_name, Config};
 use crate::error::{PoryError, Result};

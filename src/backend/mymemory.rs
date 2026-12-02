@@ -1,4 +1,3 @@
-
 use crate::backend::{http_client, net_err, same_primary_language, Backend, Request};
 use crate::error::{PoryError, Result};
 
@@ -89,15 +88,11 @@ impl MyMemory {
 
         if !req.from.is_auto() {
             if same_primary_language(req.from.code(), req.to.code()) {
-                if req.from.code() == req.to.code() {
-                    eprintln!("⚠ 源语言与目标语言相同（{}），原样返回", req.from.code());
-                } else {
-                    eprintln!(
-                        "⚠ MyMemory 只认两位主语言码，区分不了 {} 与 {}，原样返回",
-                        req.from.code(),
-                        req.to.code()
-                    );
-                }
+                crate::style::eprintln_warn(&format!(
+                    "MyMemory 只认两位主语言码，区分不了 {} 与 {}，原样返回",
+                    req.from.code(),
+                    req.to.code()
+                ));
                 return Ok(req.text.clone());
             }
 
@@ -119,11 +114,15 @@ impl MyMemory {
                         return Ok(swapped.unwrap_or_else(|| req.text.clone()));
                     }
 
-                    eprintln!("⚠ 原文已经是目标语言（{detected}），原样返回");
+                    crate::style::eprintln_warn(&format!(
+                        "原文已经是目标语言（{detected}），原样返回"
+                    ));
                     return Ok(req.text.clone());
                 }
 
-                eprintln!("⚠ MyMemory 未给出译文（检测为 {detected}），原样返回原文");
+                crate::style::eprintln_warn(&format!(
+                    "MyMemory 未给出译文（检测为 {detected}），原样返回原文"
+                ));
                 return Ok(req.text.clone());
             }
             return Err(PoryError::Parse(

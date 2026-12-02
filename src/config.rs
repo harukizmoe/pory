@@ -1,4 +1,3 @@
-
 use crate::error::{PoryError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -123,12 +122,12 @@ impl Config {
             Ok(content) => match toml::from_str::<Config>(&content) {
                 Ok(cfg) => cfg,
                 Err(e) => {
-                    eprintln!("⚠ 配置文件解析失败，改用默认配置：{e}");
+                    crate::style::eprintln_warn(&format!("配置文件解析失败，改用默认配置：{e}"));
                     Self::default()
                 }
             },
             Err(e) => {
-                eprintln!("⚠ 配置文件读取失败，改用默认配置：{e}");
+                crate::style::eprintln_warn(&format!("配置文件读取失败，改用默认配置：{e}"));
                 Self::default()
             }
         }

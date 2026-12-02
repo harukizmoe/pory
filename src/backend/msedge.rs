@@ -1,7 +1,4 @@
-
-use crate::backend::{
-    explicit_same_language, http_client, net_err, same_language_hit, Backend, Request,
-};
+use crate::backend::{http_client, net_err, same_language_hit, Backend, Request};
 use crate::error::{PoryError, Result};
 use serde_json::Value;
 
@@ -54,24 +51,18 @@ impl MsEdge {
         let to = req.to.to_microsoft();
         let from = (!req.from.is_auto()).then(|| req.from.to_microsoft());
 
-        if let Some(same) = explicit_same_language(&req.from, &to, &req.text) {
-            return Ok(same);
-        }
-
         let (text, detected) = self.fetch(&req.text, from.as_deref(), &to).await?;
 
-        if req.from.is_auto()
-            && same_language_hit(detected.as_deref(), &to, &text, &req.text)
-        {
+        if req.from.is_auto() && same_language_hit(detected.as_deref(), &to, &text, &req.text) {
             if let Some(alt) = &req.to_if_same {
                 let alt_code = alt.to_microsoft();
                 let (swapped, _) = self.fetch(&req.text, None, &alt_code).await?;
                 return Ok(swapped);
             }
-            eprintln!(
-                "⚠ 原文已经是目标语言（{}），原样返回",
+            crate::style::eprintln_warn(&format!(
+                "原文已经是目标语言（{}），原样返回",
                 detected.unwrap_or(to)
-            );
+            ));
             return Ok(req.text.clone());
         }
 

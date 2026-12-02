@@ -698,6 +698,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "terminal_size",
  "thiserror 1.0.69",
  "tokio",
  "toml",

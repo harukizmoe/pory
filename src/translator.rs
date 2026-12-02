@@ -1,4 +1,3 @@
-
 use crate::backend::{Backend, Request};
 use crate::cache::Cache;
 use crate::error::{PoryError, Result};
@@ -66,6 +65,18 @@ impl Translator {
             return Report {
                 outcome: Err(PoryError::Input("待翻译文本为空".into())),
                 stats: Stats::default(),
+            };
+        }
+
+        if !job.from.is_auto() && job.from.code() == job.to.code() {
+            let mut stats = Stats::default();
+            stats.warnings.push(format!(
+                "源语言与目标语言相同（{}），原样返回",
+                job.from.code()
+            ));
+            return Report {
+                outcome: Ok(text.to_string()),
+                stats,
             };
         }
 
@@ -461,6 +472,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("cache.json")
+    }
+
+    #[tokio::test]
+    async fn 显式同语种不发请求且给出警告() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let backend = Stub::new("primary", 100).sharing(Arc::clone(&log));
+        let job = TranslateJob {
+            text: "你好".to_string(),
+            from: Lang::parse("zh").unwrap(),
+            to: Lang::parse("zh").unwrap(),
+            to_if_same: None,
+        };
+        let report = Translator::new(vec![Box::new(backend)]).run(&job).await;
+
+        assert_eq!(report.outcome.unwrap(), "你好");
+        assert!(log.lock().unwrap().is_empty(), "同语种不应发请求");
+        assert!(report
+            .stats
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("源语言与目标语言相同")));
     }
 
     #[tokio::test]

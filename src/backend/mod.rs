@@ -1,4 +1,3 @@
-
 use crate::config::{Config, TRADITIONAL_KNOWN};
 use crate::error::{PoryError, Result};
 use crate::lang::Lang;
@@ -72,14 +71,6 @@ pub(crate) fn same_primary_language(a: &str, b: &str) -> bool {
     }
     let (pa, pb) = (primary(a), primary(b));
     !pa.is_empty() && pa.eq_ignore_ascii_case(pb)
-}
-
-pub(crate) fn explicit_same_language(from: &Lang, to_code: &str, text: &str) -> Option<String> {
-    if from.is_auto() || !same_primary_language(from.code(), to_code) {
-        return None;
-    }
-    eprintln!("⚠ 源语言与目标语言相同（{}），原样返回", from.code());
-    Some(text.to_string())
 }
 
 pub(crate) fn same_language_hit(
