@@ -1,7 +1,7 @@
 # Maintainer: harukizmoe <harukizmoe at gmail dot com>
 
 pkgname=pory-bin
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="A terminal translator and AI dictionary with pluggable backends, caching and automatic fallback"
 arch=('x86_64')
