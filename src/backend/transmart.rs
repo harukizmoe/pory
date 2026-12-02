@@ -1,6 +1,8 @@
-use crate::backend::{http_client, net_err, same_language_hit, Backend, Request};
+use crate::backend::{http_client, net_err, same_language_hit, Backend, Request, Translated};
 use crate::error::{PoryError, Result};
 use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const ENDPOINT: &str = "https://transmart.qq.com/api/imt";
@@ -81,13 +83,13 @@ impl Backend for Transmart {
     fn translate<'a>(
         &'a self,
         req: Request,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Translated>> + Send + 'a>> {
         Box::pin(self.do_translate(req))
     }
 }
 
 impl Transmart {
-    async fn do_translate(&self, req: Request) -> Result<String> {
+    async fn do_translate(&self, req: Request) -> Result<Translated> {
         let from = (!req.from.is_auto()).then(|| req.from.to_mymemory());
         let to = req.to.to_mymemory();
 
@@ -97,13 +99,22 @@ impl Transmart {
             if let Some(alt) = &req.to_if_same {
                 let alt_code = alt.to_mymemory();
                 let (swapped, _) = self.fetch(&req.text, None, &alt_code).await?;
-                return Ok(swapped);
+                return Ok(Translated {
+                    text: swapped,
+                    detected: src_lang,
+                });
             }
             crate::style::eprintln_warn("原文已经是目标语言，原样返回");
-            return Ok(req.text.clone());
+            return Ok(Translated {
+                text: req.text.clone(),
+                detected: src_lang,
+            });
         }
 
-        Ok(text)
+        Ok(Translated {
+            text,
+            detected: src_lang,
+        })
     }
 
     async fn fetch(

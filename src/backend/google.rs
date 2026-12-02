@@ -1,5 +1,7 @@
-use crate::backend::{http_client, net_err, same_language_hit, Backend, Request};
+use crate::backend::{http_client, net_err, same_language_hit, Backend, Request, Translated};
 use crate::error::{PoryError, Result};
+use std::future::Future;
+use std::pin::Pin;
 
 const ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 
@@ -27,13 +29,13 @@ impl Backend for Google {
     fn translate<'a>(
         &'a self,
         req: Request,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Translated>> + Send + 'a>> {
         Box::pin(self.do_translate(req))
     }
 }
 
 impl Google {
-    async fn do_translate(&self, req: Request) -> Result<String> {
+    async fn do_translate(&self, req: Request) -> Result<Translated> {
         let sl = if req.from.is_auto() {
             "auto".to_string()
         } else {
@@ -48,13 +50,19 @@ impl Google {
         if req.from.is_auto() && same {
             if let Some(alt) = &req.to_if_same {
                 let (swapped, _) = self.fetch(&req.text, "auto", alt.code()).await?;
-                return Ok(swapped);
+                return Ok(Translated {
+                    text: swapped,
+                    detected,
+                });
             }
             crate::style::eprintln_warn("原文已经是目标语言，原样返回");
-            return Ok(req.text.clone());
+            return Ok(Translated {
+                text: req.text.clone(),
+                detected,
+            });
         }
 
-        Ok(text)
+        Ok(Translated { text, detected })
     }
 
     async fn fetch(&self, text: &str, sl: &str, tl: &str) -> Result<(String, Option<String>)> {

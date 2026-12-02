@@ -1,8 +1,10 @@
-use crate::backend::{http_client, net_err, Backend, Request};
+use crate::backend::{http_client, net_err, Backend, Request, Translated};
 use crate::config::{is_valid_provider_name, Config};
 use crate::error::{PoryError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
 
 pub struct Ai {
     name: String,
@@ -187,8 +189,8 @@ impl Backend for Ai {
     fn translate<'a>(
         &'a self,
         req: Request,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
-        Box::pin(self.do_translate(req))
+    ) -> Pin<Box<dyn Future<Output = Result<Translated>> + Send + 'a>> {
+        Box::pin(async move { self.do_translate(req).await.map(Translated::plain) })
     }
 }
 

@@ -10,6 +10,7 @@ mod shell;
 mod style;
 mod translator;
 mod uninstall;
+mod width;
 
 use clap::{Parser, Subcommand};
 use std::future::Future;
@@ -270,19 +271,27 @@ async fn run_translation(
         translator.run(&job).await
     };
 
+    let mut seen = std::collections::HashSet::new();
     for warning in &report.stats.warnings {
-        style::eprintln_warn(warning);
+        if seen.insert(warning.as_str()) {
+            style::eprintln_warn(warning);
+        }
     }
 
     let result = report.outcome?;
+    let tty = std::io::stdout().is_terminal();
+    let width = tty.then(width::terminal_width).flatten();
     render::print_result(
         &job,
         &result,
-        cli.plain,
         &report.stats,
-        cli.refresh,
-        use_cache,
-        echo_source,
+        render::View {
+            plain: cli.plain,
+            refresh: cli.refresh,
+            use_cache,
+            echo_source,
+            width,
+        },
     );
 
     Ok(())
@@ -351,7 +360,7 @@ async fn run_dictionary(cli: &Cli, cfg: &Config, term: &str) -> Result<()> {
             }
             let tty = std::io::stdout().is_terminal();
             let color = style::color_enabled(tty);
-            let width = tty.then(dictionary::terminal_width).flatten();
+            let width = tty.then(width::terminal_width).flatten();
             println!("{}", dictionary::render(&result.entry, color, width));
             let cache_status = if !use_cache {
                 "未用缓存"

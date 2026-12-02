@@ -1,6 +1,8 @@
-use crate::backend::{http_client, net_err, same_language_hit, Backend, Request};
+use crate::backend::{http_client, net_err, same_language_hit, Backend, Request, Translated};
 use crate::error::{PoryError, Result};
 use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
 
 const ENDPOINT: &str = "https://edge.microsoft.com/translate/translatetext";
 
@@ -41,13 +43,13 @@ impl Backend for MsEdge {
     fn translate<'a>(
         &'a self,
         req: Request,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Translated>> + Send + 'a>> {
         Box::pin(self.do_translate(req))
     }
 }
 
 impl MsEdge {
-    async fn do_translate(&self, req: Request) -> Result<String> {
+    async fn do_translate(&self, req: Request) -> Result<Translated> {
         let to = req.to.to_microsoft();
         let from = (!req.from.is_auto()).then(|| req.from.to_microsoft());
 
@@ -57,16 +59,22 @@ impl MsEdge {
             if let Some(alt) = &req.to_if_same {
                 let alt_code = alt.to_microsoft();
                 let (swapped, _) = self.fetch(&req.text, None, &alt_code).await?;
-                return Ok(swapped);
+                return Ok(Translated {
+                    text: swapped,
+                    detected,
+                });
             }
             crate::style::eprintln_warn(&format!(
                 "原文已经是目标语言（{}），原样返回",
-                detected.unwrap_or(to)
+                detected.as_deref().unwrap_or(to.as_str())
             ));
-            return Ok(req.text.clone());
+            return Ok(Translated {
+                text: req.text.clone(),
+                detected,
+            });
         }
 
-        Ok(text)
+        Ok(Translated { text, detected })
     }
 
     async fn fetch(

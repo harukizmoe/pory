@@ -17,6 +17,7 @@ pub struct TranslateJob {
 pub struct Stats {
     pub hits: usize,
     pub misses: usize,
+    pub detected: Option<String>,
     pub backends: Vec<String>,
     pub warnings: Vec<String>,
     pub duration: std::time::Duration,
@@ -60,7 +61,7 @@ impl Translator {
     }
 
     pub async fn run(&mut self, job: &TranslateJob) -> Report {
-        let text = job.text.trim();
+        let text = trim_outer_blank_lines(job.text.trim_end());
         if text.is_empty() {
             return Report {
                 outcome: Err(PoryError::Input("待翻译文本为空".into())),
@@ -87,13 +88,21 @@ impl Translator {
         let max_chars = self.backends.first().map(|b| b.max_chars()).unwrap_or(400);
 
         let split = split_text(text, max_chars);
+        let mut unavailable = vec![false; self.backends.len()];
         let mut output = String::new();
         let mut timed_out = false;
 
         for piece in &split.pieces {
             let translated = tokio::time::timeout_at(
                 deadline,
-                self.translate_one(&piece.text, &job.from, &job.to, &job.to_if_same, &mut stats),
+                self.translate_one(
+                    &piece.text,
+                    &job.from,
+                    &job.to,
+                    &job.to_if_same,
+                    &mut stats,
+                    &mut unavailable,
+                ),
             )
             .await;
             let out = match translated {
@@ -111,8 +120,12 @@ impl Translator {
                 }
             };
 
+            let translated = out.trim();
             output.push_str(&piece.before);
-            output.push_str(out.trim());
+            if needs_separator(&output, translated) {
+                output.push(' ');
+            }
+            output.push_str(translated);
         }
         output.push_str(&split.tail);
 
@@ -143,11 +156,16 @@ impl Translator {
         to: &Lang,
         to_if_same: &Option<Lang>,
         stats: &mut Stats,
+        unavailable: &mut [bool],
     ) -> Result<String> {
         let alt = to_if_same.as_ref().map(|l| l.code()).unwrap_or("");
         let mut last_err: Option<PoryError> = None;
 
         for idx in 0..self.backends.len() {
+            if unavailable[idx] {
+                continue;
+            }
+
             let (name, detail, max_chars) = {
                 let backend = &self.backends[idx];
                 (
@@ -159,6 +177,10 @@ impl Translator {
             if !stats.backends.contains(&name) {
                 stats.backends.push(name.clone());
             }
+
+            let hits_before = stats.hits;
+            let misses_before = stats.misses;
+            let detected_before = stats.detected.clone();
 
             let split = if char_len(chunk) > max_chars {
                 split_text(chunk, max_chars)
@@ -172,7 +194,7 @@ impl Translator {
                 }
             };
 
-            let mut translated = String::new();
+            let mut chunk_output = String::new();
             let mut failure: Option<PoryError> = None;
 
             for piece in &split.pieces {
@@ -188,8 +210,8 @@ impl Translator {
                 if !self.refresh {
                     if let Some(hit) = self.cache.as_ref().and_then(|c| c.get(&key)) {
                         stats.hits += 1;
-                        translated.push_str(&piece.before);
-                        translated.push_str(&hit);
+                        chunk_output.push_str(&piece.before);
+                        chunk_output.push_str(&hit);
                         continue;
                     }
                 }
@@ -202,13 +224,17 @@ impl Translator {
                 };
 
                 match self.backends[idx].translate(req).await {
-                    Ok(out) => {
+                    Ok(translated) => {
                         stats.misses += 1;
-                        if let Some(c) = self.cache.as_mut() {
-                            c.insert(key, out.clone());
+                        if stats.detected.is_none() {
+                            stats.detected = translated.detected.clone();
                         }
-                        translated.push_str(&piece.before);
-                        translated.push_str(&out);
+                        let text = translated.text;
+                        if let Some(c) = self.cache.as_mut() {
+                            c.insert(key, text.clone());
+                        }
+                        chunk_output.push_str(&piece.before);
+                        chunk_output.push_str(&text);
                     }
                     Err(e) => {
                         failure = Some(e);
@@ -218,21 +244,78 @@ impl Translator {
             }
 
             if let Some(e) = failure {
-                if let Some(next) = self.backends.get(idx + 1) {
+                stats.hits = hits_before;
+                stats.misses = misses_before;
+                stats.detected = detected_before;
+                if matches!(e, PoryError::Network(_)) {
+                    unavailable[idx] = true;
+                }
+                let next = self
+                    .backends
+                    .iter()
+                    .enumerate()
+                    .skip(idx + 1)
+                    .find(|(index, _)| !unavailable[*index])
+                    .map(|(_, backend)| backend.name().to_string());
+                if let Some(next) = next {
                     stats
                         .warnings
-                        .push(format!("{} 失败，回退到 {}：{e}", name, next.name()));
+                        .push(format!("{} 失败，回退到 {}：{e}", name, next));
                 }
                 last_err = Some(e);
                 continue;
             }
 
-            translated.push_str(&split.tail);
-            return Ok(translated);
+            chunk_output.push_str(&split.tail);
+            return Ok(chunk_output);
         }
 
         Err(last_err.unwrap_or_else(|| PoryError::Backend("没有可用的翻译后端".into())))
     }
+}
+
+fn trim_outer_blank_lines(text: &str) -> &str {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            offset += line.len();
+        } else {
+            break;
+        }
+    }
+    &text[offset..]
+}
+
+fn needs_separator(output: &str, next: &str) -> bool {
+    if output.is_empty() || next.is_empty() {
+        return false;
+    }
+    ends_sentence(output) && starts_word(next)
+}
+
+fn ends_sentence(text: &str) -> bool {
+    let mut closing = 0;
+    for ch in text.chars().rev() {
+        if matches!(
+            ch,
+            '"' | '\'' | '”' | '’' | ')' | '）' | ']' | '】' | '」' | '』'
+        ) {
+            closing += 1;
+            if closing > 4 {
+                return false;
+            }
+            continue;
+        }
+        return matches!(ch, '.' | '!' | '?' | '…');
+    }
+    false
+}
+
+fn starts_word(text: &str) -> bool {
+    text.chars().next().is_some_and(|ch| {
+        ch.is_alphanumeric()
+            || matches!(ch, '"' | '“' | '‘' | '(' | '（' | '[' | '【' | '《' | '「')
+    })
 }
 
 struct Piece {
@@ -316,6 +399,7 @@ fn char_len(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::Translated;
     use std::future::Future;
     use std::path::PathBuf;
     use std::pin::Pin;
@@ -391,6 +475,9 @@ mod tests {
         name: &'static str,
         max_chars: usize,
         fail: bool,
+        network_fail: bool,
+        fail_after: Option<usize>,
+        fixed: Option<&'static str>,
         echo: bool,
         calls: Arc<Mutex<Vec<String>>>,
     }
@@ -401,6 +488,9 @@ mod tests {
                 name,
                 max_chars,
                 fail: false,
+                network_fail: false,
+                fail_after: None,
+                fixed: None,
                 echo: false,
                 calls: Arc::new(Mutex::new(Vec::new())),
             }
@@ -408,6 +498,21 @@ mod tests {
 
         fn failing(mut self) -> Self {
             self.fail = true;
+            self
+        }
+
+        fn network_failing(mut self) -> Self {
+            self.network_fail = true;
+            self
+        }
+
+        fn failing_after(mut self, calls: usize) -> Self {
+            self.fail_after = Some(calls);
+            self
+        }
+
+        fn replying(mut self, text: &'static str) -> Self {
+            self.fixed = Some(text);
             self
         }
 
@@ -434,20 +539,34 @@ mod tests {
         fn translate<'a>(
             &'a self,
             req: Request,
-        ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<Translated>> + Send + 'a>> {
             let name = self.name;
             let fail = self.fail;
+            let network_fail = self.network_fail;
+            let fail_after = self.fail_after;
+            let fixed = self.fixed;
             let echo = self.echo;
             let calls = Arc::clone(&self.calls);
             Box::pin(async move {
-                calls.lock().unwrap().push(req.text.clone());
-                if fail {
-                    return Err(PoryError::Backend(format!("{name} 故障")));
+                let call = {
+                    let mut calls = calls.lock().unwrap();
+                    calls.push(req.text.clone());
+                    calls.len()
+                };
+                if fail || network_fail || fail_after.is_some_and(|limit| call > limit) {
+                    return Err(if network_fail {
+                        PoryError::Network(format!("{name} 网络故障"))
+                    } else {
+                        PoryError::Backend(format!("{name} 故障"))
+                    });
+                }
+                if let Some(text) = fixed {
+                    return Ok(Translated::plain(text.to_string()));
                 }
                 if echo {
-                    Ok(req.text)
+                    Ok(Translated::plain(req.text))
                 } else {
-                    Ok(format!("⟦{name}⟧{}", req.text))
+                    Ok(Translated::plain(format!("⟦{name}⟧{}", req.text)))
                 }
             })
         }
@@ -624,5 +743,84 @@ mod tests {
         let text = "第一段。\n\n第二段。\n\n\n  缩进行\n尾行";
         let report = 跑(vec![Box::new(Stub::new("echo", 100).echoing())], text).await;
         assert_eq!(report.outcome.unwrap(), text);
+    }
+
+    fn 任务_to(text: &str, to: &str) -> TranslateJob {
+        TranslateJob {
+            text: text.to_string(),
+            from: Lang::parse("ja").unwrap(),
+            to: Lang::parse(to).unwrap(),
+            to_if_same: None,
+        }
+    }
+
+    #[test]
+    fn 首行缩进保留且只去空行() {
+        assert_eq!(
+            trim_outer_blank_lines("\n\n    code".trim_end()),
+            "    code"
+        );
+        assert_eq!(trim_outer_blank_lines("    code".trim_end()), "    code");
+        assert_eq!(trim_outer_blank_lines("\n\n".trim_end()), "");
+        assert_eq!(
+            trim_outer_blank_lines("第一段。\n\n第二段。"),
+            "第一段。\n\n第二段。"
+        );
+    }
+
+    #[test]
+    fn 分隔符只在西文句末加() {
+        assert!(needs_separator("Hello.", "World"));
+        assert!(!needs_separator("你好。", "世界"));
+        assert!(!needs_separator("Hello", "World"));
+        assert!(needs_separator("He said \"Go.\"", "Then"));
+    }
+
+    #[tokio::test]
+    async fn 块边界按目标语言补空格() {
+        let en = 任务_to("你好。世界。", "en");
+        let report = Translator::new(vec![Box::new(Stub::new("fixed", 4).replying("Hello."))])
+            .run(&en)
+            .await;
+        assert_eq!(report.outcome.unwrap(), "Hello. Hello.");
+
+        let zh = 任务_to("你好。世界。", "zh");
+        let report = Translator::new(vec![Box::new(Stub::new("fixed", 4).replying("你好。"))])
+            .run(&zh)
+            .await;
+        assert_eq!(report.outcome.unwrap(), "你好。你好。");
+    }
+
+    #[tokio::test]
+    async fn 网络超时后端在本次运行内跳过() {
+        let primary = Arc::new(Mutex::new(Vec::new()));
+        let report = Translator::new(vec![
+            Box::new(
+                Stub::new("primary", 4)
+                    .network_failing()
+                    .sharing(Arc::clone(&primary)),
+            ),
+            Box::new(Stub::new("secondary", 4)),
+        ])
+        .run(&任务_to("你好。世界。", "zh"))
+        .await;
+
+        assert!(report.outcome.is_ok(), "{:?}", report.outcome);
+        assert_eq!(primary.lock().unwrap().len(), 1, "网络故障后不应再重试");
+        assert_eq!(report.stats.warnings.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn 回退后块数只算最终后端() {
+        let report = Translator::new(vec![
+            Box::new(Stub::new("primary", 100).failing()),
+            Box::new(Stub::new("partial", 4).failing_after(1)),
+            Box::new(Stub::new("final", 4)),
+        ])
+        .run(&任务_to("你好。世界。", "zh"))
+        .await;
+
+        assert!(report.outcome.is_ok(), "{:?}", report.outcome);
+        assert_eq!(report.stats.misses, 2, "失败尝试的块不应计数");
     }
 }

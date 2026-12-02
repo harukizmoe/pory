@@ -12,7 +12,7 @@ each result.
 ```console
 $ pory "今天天气不错"
 The weather is nice today
-◈ zh-CN ⇄ en · msedge · 1 块 · 缓存命中 0/1 · 0.5s
+◈ zh-CN ⇄ en · msedge · 1 块 · 新生成 · 0.5s
 ```
 
 The `◈` status line goes to **stderr**; redirecting stdout gives you only the translation.
@@ -60,11 +60,13 @@ direction without flags. Change these values to use another language pair.
   from the detected source language.
 - **AI dictionary lookup** — query English, Japanese, or Chinese words with pronunciation,
   parts of speech, senses, and examples when available. Entries are AI-generated, not authoritative.
-- **Works in pipelines** — translation goes to stdout, status to stderr. Use `--plain` to
-  suppress terminal decoration.
+- **Works in pipelines** — translation goes to stdout, status to stderr. On a terminal the
+  translation wraps to the width; piped output stays unwrapped. Use `--plain` to suppress
+  terminal decoration.
 - **Chunking and cache** — long input is split at paragraph/sentence boundaries where
-  possible; blank lines, indentation, and sentence spacing are preserved. Chunk size follows
-  the backend that translates it, and completed chunks can be reused.
+  possible; blank lines, indentation, and sentence spacing are preserved. Block boundaries
+  get a separator when the target language needs one. Chunk size follows the backend that
+  translates it, and completed chunks can be reused.
 - **Shell helpers** — optional aliases and completions for fish, bash, and zsh; `--uninstall`
   removes the integration pory added.
 - **Rust + rustls** — no OpenSSL dependency.
@@ -97,7 +99,8 @@ Usage: pory [OPTIONS] [TEXT] [COMMAND]
 Use `pory dict hello` or `pory dict "break the ice"`. The result follows the configured
 `primary` / `secondary` language direction; `-f` and `-t` can override it. The headword line
 shows the primary part of speech beside the concise direct translation, after the headword and
-pronunciation and before senses and examples. If AI lookup fails, Pory falls back to ordinary
+pronunciation and before senses and examples. Later parts of speech get their own header line,
+with one blank line between groups. A part without a name is separated by a blank line. If AI lookup fails, Pory falls back to ordinary
 translation and labels the result as translation only. This command does not accept `-b` or
 `--plain`. Use `--no-cache` or `--refresh` to control cached entries.
 

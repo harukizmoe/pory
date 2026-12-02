@@ -1,5 +1,7 @@
-use crate::backend::{http_client, net_err, same_primary_language, Backend, Request};
+use crate::backend::{http_client, net_err, same_primary_language, Backend, Request, Translated};
 use crate::error::{PoryError, Result};
+use std::future::Future;
+use std::pin::Pin;
 
 const ENDPOINT: &str = "https://api.mymemory.translated.net/get";
 
@@ -30,7 +32,7 @@ impl Backend for MyMemory {
     fn translate<'a>(
         &'a self,
         req: Request,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Translated>> + Send + 'a>> {
         Box::pin(self.do_translate(req))
     }
 }
@@ -83,7 +85,7 @@ impl MyMemory {
         })
     }
 
-    async fn do_translate(&self, req: Request) -> Result<String> {
+    async fn do_translate(&self, req: Request) -> Result<Translated> {
         let to = req.to.to_mymemory();
 
         if !req.from.is_auto() {
@@ -93,55 +95,68 @@ impl MyMemory {
                     req.from.code(),
                     req.to.code()
                 ));
-                return Ok(req.text.clone());
+                return Ok(Translated::plain(req.text.clone()));
             }
 
             let Reply { text, .. } = self
                 .request(&req.text, &req.from.to_mymemory(), &to)
                 .await?;
-            return required_text(text);
+            return Ok(Translated::plain(required_text(text)?));
         }
 
         let Reply { text, detected } = self.request(&req.text, "Autodetect", &to).await?;
 
         if text.is_none() {
-            if let Some(detected) = &detected {
-                if same_primary_language(detected, &to) {
-                    if let Some(alt) = &req.to_if_same {
-                        let Reply { text: swapped, .. } = self
-                            .request(&req.text, "Autodetect", &alt.to_mymemory())
-                            .await?;
-                        return Ok(swapped.unwrap_or_else(|| req.text.clone()));
-                    }
-
-                    crate::style::eprintln_warn(&format!(
-                        "原文已经是目标语言（{detected}），原样返回"
-                    ));
-                    return Ok(req.text.clone());
+            let Some(source) = detected.as_deref() else {
+                return Err(PoryError::Parse(
+                    "MyMemory 既没返回译文，也没返回检测语种".into(),
+                ));
+            };
+            if same_primary_language(source, &to) {
+                if let Some(alt) = &req.to_if_same {
+                    let Reply { text: swapped, .. } = self
+                        .request(&req.text, "Autodetect", &alt.to_mymemory())
+                        .await?;
+                    return Ok(Translated {
+                        text: swapped.unwrap_or_else(|| req.text.clone()),
+                        detected,
+                    });
                 }
 
-                crate::style::eprintln_warn(&format!(
-                    "MyMemory 未给出译文（检测为 {detected}），原样返回原文"
-                ));
-                return Ok(req.text.clone());
+                crate::style::eprintln_warn(&format!("原文已经是目标语言（{source}），原样返回"));
+                return Ok(Translated {
+                    text: req.text.clone(),
+                    detected,
+                });
             }
-            return Err(PoryError::Parse(
-                "MyMemory 既没返回译文，也没返回检测语种".into(),
+
+            crate::style::eprintln_warn(&format!(
+                "MyMemory 未给出译文（检测为 {source}），原样返回原文"
             ));
+            return Ok(Translated {
+                text: req.text.clone(),
+                detected,
+            });
         }
 
         let translated = required_text(text)?;
 
         if translated == req.text {
-            if let Some(detected) = detected.as_deref().filter(|d| !d.is_empty()) {
-                if !same_primary_language(detected, &to) {
-                    let Reply { text, .. } = self.request(&req.text, detected, &to).await?;
-                    return required_text(text);
+            if let Some(source) = detected.as_deref().filter(|d| !d.is_empty()) {
+                if !same_primary_language(source, &to) {
+                    let Reply { text, .. } = self.request(&req.text, source, &to).await?;
+                    return Ok(Translated {
+                        text: required_text(text)?,
+                        detected,
+                    });
                 }
             }
         }
 
-        Ok(translated)
+        Ok(Translated {
+            text: translated,
+            detected,
+        })
     }
 }
 

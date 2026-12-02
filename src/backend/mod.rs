@@ -82,6 +82,21 @@ pub(crate) fn same_language_hit(
     detected.is_some_and(|d| same_primary_language(d, to)) || looks_untranslated(translated, source)
 }
 
+#[derive(Debug, Clone)]
+pub struct Translated {
+    pub text: String,
+    pub detected: Option<String>,
+}
+
+impl Translated {
+    pub(crate) fn plain(text: String) -> Self {
+        Self {
+            text,
+            detected: None,
+        }
+    }
+}
+
 pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
 
@@ -94,7 +109,7 @@ pub trait Backend: Send + Sync {
     fn translate<'a>(
         &'a self,
         req: Request,
-    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Translated>> + Send + 'a>>;
 }
 
 #[cfg(test)]
